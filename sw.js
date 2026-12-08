@@ -9,7 +9,7 @@
    Bei größeren Änderungen an dieser Datei die Versionsnummer erhöhen. */
 const V = 'v1';
 const APP = 'app-' + V, LIB = 'lib-' + V, TILES = 'tiles-' + V, MAX_TILES = 1500;
-const SHELL = ['./', 'index.html', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/apple-touch-icon.png'];
+const SHELL = ['./', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'apple-touch-icon.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(APP).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
