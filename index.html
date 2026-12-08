@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Urlaubskarte</title>
+<!-- Homescreen-App: Manifest beschreibt Name, Icon und Startverhalten der App -->
+<link rel="manifest" href="manifest.webmanifest">
+<!-- iPhone liest zusätzlich diese Angaben (Icon und Vollbild ohne Safari-Leisten) -->
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Urlaubskarte">
+<meta name="theme-color" content="#2563eb">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<style>
+:root{--bg:#fff;--fg:#1c1c1e;--mut:#6b6b70;--line:#e2e2e6;--card:#f5f5f7;--acc:#2563eb}
+@media(prefers-color-scheme:dark){:root{--bg:#18181b;--fg:#f2f2f4;--mut:#9a9aa2;--line:#33333a;--card:#232328;--acc:#6ea0ff}}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{font:15px/1.4 system-ui,sans-serif;background:var(--bg);color:var(--fg);display:flex;flex-direction:column}
+header{display:flex;gap:6px;align-items:center;padding:8px 10px;padding-top:max(8px,env(safe-area-inset-top));border-bottom:1px solid var(--line)}
+header h1{font-size:16px;margin:0;flex:1}
+button,select,input,textarea{font:inherit;color:inherit}
+button{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 10px;cursor:pointer}
+button.pri{background:var(--acc);color:#fff;border-color:var(--acc)}
+button.danger{color:#d32f2f}
+main{flex:1;display:flex;flex-direction:column;min-height:0}
+#map{flex:1 1 50%;min-height:220px;background:#cfd8dc}
+#panel{flex:1 1 50%;min-height:0;overflow:auto;padding:8px 10px;padding-bottom:max(12px,env(safe-area-inset-bottom))}
+@media(min-width:800px){main{flex-direction:row}#map{flex:1}#panel{flex:0 0 400px;border-left:1px solid var(--line)}}
+.chips{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:6px}
+.chip{border-radius:99px;padding:3px 10px;font-size:13px;border:2px solid var(--c,var(--line));background:var(--bg)}
+.chip.on{background:var(--c,var(--acc));color:#fff}
+.bar{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:8px;font-size:13px;color:var(--mut)}
+details{border:1px solid var(--line);border-left:5px solid var(--c);border-radius:8px;margin-bottom:6px;background:var(--card)}
+details.sel{outline:2px solid var(--acc)}
+summary{padding:8px;cursor:pointer;list-style:none}
+summary::-webkit-details-marker{display:none}
+.t{font-weight:600}
+.cm{color:var(--mut);font-size:13px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.body{padding:0 8px 8px}
+.body img{max-width:100%;border-radius:8px;margin:4px 0}
+.acts{display:flex;gap:5px;flex-wrap:wrap;margin-top:6px}
+.pin{width:34px;height:34px;background:var(--c);border-radius:50% 50% 50% 0;transform:rotate(-45deg);border:2px solid #fff;box-shadow:0 2px 5px #0006;display:flex;align-items:center;justify-content:center}
+.pin span{transform:rotate(45deg);font-size:16px;line-height:1}
+.pin.goal{transform:rotate(-45deg) scale(1.35);border-color:#ffc400;box-shadow:0 0 0 4px #ffc40088,0 2px 8px #0008;animation:p 1.6s infinite}
+@keyframes p{50%{box-shadow:0 0 0 9px #ffc40022,0 2px 8px #0008}}
+dialog{border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--fg);width:min(94vw,460px);max-height:92vh;padding:14px}
+dialog::backdrop{background:#0008}
+label{display:block;font-size:12px;color:var(--mut);margin-top:8px}
+dialog input,dialog select,dialog textarea{width:100%;padding:7px;border:1px solid var(--line);border-radius:8px;background:var(--card)}
+.row{display:flex;gap:6px}.row>*{flex:1}.row>button{flex:0 0 auto}
+#toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#222;color:#fff;padding:8px 14px;border-radius:8px;display:none;z-index:9999}
+</style>
+</head>
+<body>
+<header>
+  <h1>🗺️ <span id="tripName">Urlaubskarte</span> <small id="st" style="font-weight:400;color:var(--mut)"></small></h1>
+  <button class="pri" id="bAdd">＋ Ort</button>
+  <button id="bMenu">⋯</button>
+</header>
+<main><div id="map"></div><div id="panel">
+  <div class="chips" id="catChips"></div>
+  <div class="chips" id="subChips"></div>
+  <div class="bar" id="info"></div>
+  <div id="list"></div>
+</div></main>
+
+<dialog id="dEdit"><form method="dialog" id="fEdit" onsubmit="return false">
+  <b id="dTitle">Neuer Ort</b>
+  <label>Google-Maps-Link oder Koordinaten („50.85, 4.35")</label>
+  <div class="row"><input id="fLink" placeholder="Link hier einfügen"><button type="button" id="bParse">Auslesen</button></div>
+  <label>Name</label>
+  <div class="row"><input id="fName"><button type="button" id="bSearch">Suchen</button></div>
+  <label>Position: <span id="fPos">noch nicht gesetzt</span></label>
+  <button type="button" id="bPick">📍 Auf Karte antippen</button>
+  <div class="row"><div><label>Kategorie</label><select id="fCat"></select></div>
+  <div><label>Unterkategorie</label><select id="fSub"></select></div></div>
+  <button type="button" id="bNewSub" style="margin-top:6px">＋ Neue Unterkategorie</button>
+  <label>Kommentar</label><textarea id="fCom" rows="3"></textarea>
+  <label>Öffnungszeiten</label><textarea id="fHours" rows="2" placeholder="z. B. Mo–Sa 9–18, So zu"></textarea>
+  <label>Foto</label><input type="file" id="fImg" accept="image/*"><img id="fPrev" style="max-width:100%;margin-top:4px;border-radius:8px">
+  <div class="row" style="margin-top:12px"><button type="button" id="bSave" class="pri">Speichern</button><button type="button" id="bCancel">Abbrechen</button><button type="button" id="bDel" class="danger">Löschen</button></div>
+</form></dialog>
+
+<dialog id="dMenu"><b>Menü</b>
+  <div style="display:grid;gap:8px;margin-top:10px">
+    <button id="mTrip">🌍 Reiseziel ändern</button>
+    <button id="mGoals">⭐ Nur Tagesziele anzeigen</button>
+    <button id="mClear">Alle Tagesziele entfernen</button>
+    <button id="mSubs">Unterkategorien verwalten</button>
+    <button id="mExp">⬇️ Export (Datei)</button>
+    <button id="mImp">⬆️ Import (Datei)</button>
+    <input type="file" id="fImp" accept=".json" hidden>
+    <button id="mSync">☁️ Sync einrichten</button>
+    <button id="mClose">Schließen</button>
+  </div></dialog>
+
+<dialog id="dSync"><b>Sync einrichten</b>
+  <label>Firebase-Konfiguration (aus der Firebase-Konsole einfügen)</label>
+  <textarea id="sCfg" rows="7" placeholder="const firebaseConfig = { apiKey: ..., projectId: ... };"></textarea>
+  <label>Reisecode (auf allen Handys gleich, möglichst lang und zufällig)</label>
+  <input id="sCode">
+  <div class="row" style="margin-top:12px"><button id="sSave" class="pri">Speichern &amp; neu laden</button><button id="sOff">Sync aus</button><button id="sCancel">Abbrechen</button></div>
+</dialog>
+<dialog id="dTrip"><b>Reiseziel wählen</b>
+  <label>Stadt oder Region suchen</label>
+  <div class="row"><input id="tQ" placeholder="z. B. Lissabon"><button id="tSearch">Suchen</button></div>
+  <div id="tRes" style="display:grid;gap:6px;margin-top:8px"></div>
+  <label>Name der Reise (steht oben in der Leiste)</label>
+  <input id="tName" placeholder="z. B. Lissabon 2027">
+  <div style="display:grid;gap:8px;margin-top:12px">
+    <button id="tHere">📍 Aktuellen Kartenausschnitt als Ziel übernehmen</button>
+    <button id="tCancel">Abbrechen</button>
+  </div>
+</dialog>
+<div id="toast"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+/* Optional: hier fest eintragen, dann müssen die Handys nichts mehr einrichten.
+   Beispiel: const FB_CONFIG = {apiKey:"...",projectId:"..."}; const TRIP_CODE = "mein-langer-code"; */
+const FB_CONFIG = null, TRIP_CODE = "";
+
+const CATS = {
+  essen:{n:'Essen',c:'#e53935',e:'🍽️'}, bar:{n:'Bar',c:'#8e24aa',e:'🍸'},
+  cafe:{n:'Café',c:'#c77700',e:'☕'}, akt:{n:'Aktivität',c:'#2e9d4f',e:'🎯'}
+};
+const $ = id => document.getElementById(id);
+const esc = s => String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const uid = () => Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+const toast = t => {const e=$('toast');e.textContent=t;e.style.display='block';clearTimeout(toast.t);toast.t=setTimeout(()=>e.style.display='none',2500)};
+
+let places=[], subs=[], selId=null, near=null, onlyGoals=false, fCats=new Set(), fSub=null;
+let editing=null, pickMode=false, cloud=null;
+
+/* ---------- Speicher: lokal + optional Firebase ---------- */
+const LS = k => { try{return JSON.parse(localStorage.getItem(k))}catch(e){return null} };
+places = LS('uk_places')||[]; subs = LS('uk_subs')||[];
+/* Reiseziel: Name + Kartenmittelpunkt. Ältere Daten ohne Ziel waren Brüssel. */
+let trip = LS('uk_trip') || (places.length ? {name:'Brüssel',lat:50.8503,lng:4.3517,z:13} : null);
+function cacheLocal(){ try{localStorage.setItem('uk_places',JSON.stringify(places));localStorage.setItem('uk_subs',JSON.stringify(subs));if(trip)localStorage.setItem('uk_trip',JSON.stringify(trip))}catch(e){toast('Lokaler Speicher voll')} }
+function savePlace(p){
+  const i=places.findIndex(x=>x.id===p.id); if(i<0)places.push(p); else places[i]=p;
+  cacheLocal(); render();
+  if(cloud) cloud.places.doc(p.id).set(p).catch(()=>toast('Sync-Fehler'));
+}
+function delPlace(id){
+  places=places.filter(p=>p.id!==id); if(near&&near.id===id)near=null; cacheLocal(); render();
+  if(cloud) cloud.places.doc(id).delete().catch(()=>toast('Sync-Fehler'));
+}
+function saveTrip(t,fly=true){
+  trip=t; cacheLocal(); showTrip(fly);
+  if(cloud) cloud.cfg.doc('trip').set(trip).catch(()=>toast('Sync-Fehler'));
+}
+function saveSubs(){ cacheLocal(); render(); if(cloud) cloud.cfg.doc('subs').set({list:subs}).catch(()=>toast('Sync-Fehler')); }
+
+function loadScript(src){return new Promise((res,rej)=>{const s=document.createElement('script');s.src=src;s.onload=res;s.onerror=rej;document.head.appendChild(s)})}
+async function initSync(){
+  let cfg=FB_CONFIG, code=TRIP_CODE;
+  if(!cfg){cfg=LS('uk_fbcfg');code=localStorage.getItem('uk_code')||''}
+  if(!cfg||!code){$('st').textContent='· 📱 lokal';return}
+  try{
+    await loadScript('https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js');
+    await loadScript('https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js');
+    firebase.initializeApp(cfg);
+    const fs=firebase.firestore(); fs.enablePersistence({synchronizeTabs:true}).catch(()=>{});
+    const base=fs.collection('trips').doc(code);
+    cloud={places:base.collection('places'),cfg:base.collection('cfg')};
+    // Beim ersten Verbinden vorhandene lokale Daten hochladen, falls die Cloud leer ist
+    const first=await cloud.places.limit(1).get();
+    if(first.empty&&places.length){places.forEach(p=>cloud.places.doc(p.id).set(p));if(subs.length)cloud.cfg.doc('subs').set({list:subs});if(trip)cloud.cfg.doc('trip').set(trip)}
+    cloud.places.onSnapshot(s=>{places=s.docs.map(d=>({...d.data(),id:d.id}));cacheLocal();render()});
+    cloud.cfg.doc('subs').onSnapshot(d=>{if(d.exists){subs=d.data().list||[];cacheLocal();render()}});
+    cloud.cfg.doc('trip').onSnapshot(d=>{if(d.exists){const t=d.data();const moved=!trip||t.lat!==trip.lat||t.lng!==trip.lng;trip=t;cacheLocal();showTrip(moved)}});
+    $('st').textContent='· ☁️ synchron';
+  }catch(e){cloud=null;$('st').textContent='· 📱 lokal (Sync-Fehler)'}
+}
+
+/* ---------- Karte ---------- */
+if(typeof L==='undefined'){$('map').innerHTML='<div style="padding:16px;color:#222">Kartenbibliothek konnte nicht geladen werden (Leaflet von cdnjs.cloudflare.com). Bitte Internetverbindung prüfen oder die Datei im normalen Browser öffnen.</div>';throw new Error('Leaflet fehlt')}
+const map=L.map('map',{zoomControl:true});
+if(trip) map.setView([trip.lat,trip.lng],trip.z||13); else map.setView([48,10],4);
+function showTrip(fly){
+  $('tripName').textContent=trip?trip.name:'Urlaubskarte';
+  document.title=trip?'Urlaubskarte · '+trip.name:'Urlaubskarte';
+  if(fly&&trip) map.flyTo([trip.lat,trip.lng],trip.z||13);
+}
+let tileErr=0;
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).on('tileerror',()=>{if(++tileErr===3)toast('Kartenkacheln werden nicht geladen (Netz oder Blockade). Datei im normalen Browser öffnen.')}).addTo(map);
+setTimeout(()=>map.invalidateSize(),300);addEventListener('resize',()=>map.invalidateSize());
+const layer=L.layerGroup().addTo(map); let circle=null;
+map.on('click',e=>{ if(pickMode){pickMode=false;editing.lat=e.latlng.lat;editing.lng=e.latlng.lng;openEdit(editing,true)} });
+
+function dist(a,b){const R=6371000,r=Math.PI/180,dl=(b.lat-a.lat)*r,dn=(b.lng-a.lng)*r;
+  const h=Math.sin(dl/2)**2+Math.cos(a.lat*r)*Math.cos(b.lat*r)*Math.sin(dn/2)**2;return 2*R*Math.asin(Math.sqrt(h))}
+const emoji=p=>{const s=subs.find(s=>s.id===p.sub);return s?s.e:(CATS[p.cat]||{}).e||'📍'};
+const subName=p=>{const s=subs.find(s=>s.id===p.sub);return s?s.n:''};
+
+function visible(){
+  const c=near?places.find(p=>p.id===near.id):null;
+  return places.filter(p=>
+    (!fCats.size||fCats.has(p.cat)) && (!fSub||p.sub===fSub) && (!onlyGoals||p.goal) &&
+    (!near||!c||p.id===c.id||dist(c,p)<=near.r));
+}
+
+/* ---------- Rendering ---------- */
+function render(){
+  // Filter-Chips
+  $('catChips').innerHTML=Object.entries(CATS).map(([k,v])=>`<button class="chip ${fCats.has(k)?'on':''}" style="--c:${v.c}" data-cat="${k}">${v.e} ${v.n}</button>`).join('');
+  const sc=[...fCats]; const sl=subs.filter(s=>!sc.length||sc.includes(s.cat));
+  $('subChips').innerHTML=sl.map(s=>`<button class="chip ${fSub===s.id?'on':''}" style="--c:${CATS[s.cat].c}" data-sub="${s.id}">${esc(s.e)} ${esc(s.n)}</button>`).join('');
+  const vis=visible().sort((a,b)=>(b.goal?1:0)-(a.goal?1:0)||a.name.localeCompare(b.name));
+  // Info-Leiste
+  let info=`${vis.length} von ${places.length} Einträgen`;
+  if(onlyGoals)info+=` · nur Ziele`;
+  $('info').innerHTML=info;
+  if(near){const c=places.find(p=>p.id===near.id);
+    $('info').innerHTML+=`<span>· 📡 in der Nähe von <b>${esc(c?c.name:'?')}</b></span>
+      <select id="nr">${[300,500,1000,2000].map(r=>`<option value="${r}" ${r===near.r?'selected':''}>${r<1000?r+' m':r/1000+' km'}</option>`).join('')}</select>
+      <button id="nOff">✕ Filter aus</button>`;
+    $('nr').onchange=e=>{near.r=+e.target.value;render()};$('nOff').onclick=()=>{near=null;render()}}
+  // Karte
+  layer.clearLayers(); if(circle){map.removeLayer(circle);circle=null}
+  vis.forEach(p=>{
+    const col=CATS[p.cat].c;
+    const ic=L.divIcon({className:'',iconSize:[34,34],iconAnchor:[17,36],html:`<div class="pin ${p.goal?'goal':''}" style="--c:${col}"><span>${esc(emoji(p))}</span></div>`});
+    L.marker([p.lat,p.lng],{icon:ic,zIndexOffset:p.goal?1000:0}).on('click',()=>select(p.id,false)).addTo(layer);
+  });
+  if(near){const c=places.find(p=>p.id===near.id);if(c)circle=L.circle([c.lat,c.lng],{radius:near.r,color:'#2563eb',weight:2,fillOpacity:.06}).addTo(map)}
+  // Liste
+  $('list').innerHTML=vis.map(p=>{
+    const col=CATS[p.cat].c;
+    return `<details data-id="${p.id}" class="${p.id===selId?'sel':''}" style="--c:${col}" ${p.id===selId?'open':''}>
+      <summary><span class="t">${esc(emoji(p))} ${esc(p.name)} ${p.goal?'⭐':''}</span>
+        <span style="color:var(--mut);font-size:12px"> ${CATS[p.cat].n}${subName(p)?' · '+esc(subName(p)):''}</span>
+        ${p.comment?`<div class="cm">${esc(p.comment)}</div>`:''}</summary>
+      <div class="body">
+        ${p.img?`<img src="${p.img}" alt="">`:''}
+        ${p.hours?`<div>🕒 ${esc(p.hours).replace(/\n/g,'<br>')}</div>`:''}
+        ${p.comment?`<div style="margin-top:4px;white-space:pre-wrap">${esc(p.comment)}</div>`:''}
+        <div class="acts">
+          <button data-a="goal" data-id="${p.id}">${p.goal?'★ Ziel entfernen':'☆ Als Ziel'}</button>
+          <button data-a="near" data-id="${p.id}">📡 In der Nähe</button>
+          <button data-a="nav" data-id="${p.id}">🧭 Google Maps</button>
+          <button data-a="edit" data-id="${p.id}">✏️ Bearbeiten</button>
+        </div></div></details>`;
+  }).join('')||'<div style="color:var(--mut)">Noch keine Einträge – mit „＋ Ort" starten.</div>';
+}
+function select(id,fly=true){
+  selId=id;const p=places.find(x=>x.id===id);render();
+  if(p&&fly)map.flyTo([p.lat,p.lng],Math.max(map.getZoom(),16));
+  const el=document.querySelector(`details[data-id="${id}"]`);if(el)el.scrollIntoView({block:'nearest',behavior:'smooth'});
+}
+
+document.addEventListener('click',e=>{
+  const ch=e.target.closest('.chip');
+  if(ch){ if(ch.dataset.cat){const k=ch.dataset.cat;fCats.has(k)?fCats.delete(k):fCats.add(k);fSub=null}
+          else fSub=fSub===ch.dataset.sub?null:ch.dataset.sub; render(); return}
+  const b=e.target.closest('button[data-a]'); if(b){
+    const p=places.find(x=>x.id===b.dataset.id);if(!p)return;
+    if(b.dataset.a==='goal'){savePlace({...p,goal:!p.goal})}
+    if(b.dataset.a==='near'){near={id:p.id,r:near?near.r:500};render();map.flyTo([p.lat,p.lng],16)}
+    if(b.dataset.a==='nav')window.open(`https://www.google.com/maps/dir/?api=1&destination=${p.lat},${p.lng}`,'_blank');
+    if(b.dataset.a==='edit')openEdit({...p});
+    return}
+  const sm=e.target.closest('summary');
+  if(sm){const d=sm.parentElement;setTimeout(()=>{if(d.open){selId=d.dataset.id;const p=places.find(x=>x.id===selId);if(p)map.flyTo([p.lat,p.lng],Math.max(map.getZoom(),16))}},0)}
+});
+
+/* ---------- Bearbeiten ---------- */
+function parseLink(s){
+  s=(s||'').trim();let m,r={};
+  if(m=s.match(/^(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)$/))return{lat:+m[1],lng:+m[2]};
+  try{const n=(s.match(/\/place\/([^\/@?]+)/)||[])[1];if(n)r.name=decodeURIComponent(n.replace(/\+/g,' '))}catch(e){}
+  if(m=s.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/)||s.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/)||s.match(/[?&](?:q|ll|query|destination)=(-?\d+\.\d+)(?:,|%2C)(-?\d+\.\d+)/)){r.lat=+m[1];r.lng=+m[2];return r}
+  return null;
+}
+function fillSubSel(cat,val){
+  const l=subs.filter(s=>s.cat===cat);
+  $('fSub').innerHTML='<option value="">– keine –</option>'+l.map(s=>`<option value="${s.id}" ${s.id===val?'selected':''}>${esc(s.e)} ${esc(s.n)}</option>`).join('');
+}
+function openEdit(p,keep){
+  editing=p;
+  if(!keep||!$('dEdit').dataset.init){$('dEdit').dataset.init=1}
+  $('dTitle').textContent=p.id?'Eintrag bearbeiten':'Neuer Ort';
+  $('fCat').innerHTML=Object.entries(CATS).map(([k,v])=>`<option value="${k}">${v.e} ${v.n}</option>`).join('');
+  $('fCat').value=p.cat||'essen'; fillSubSel($('fCat').value,p.sub);
+  $('fName').value=p.name||'';$('fCom').value=p.comment||'';$('fHours').value=p.hours||'';
+  $('fLink').value=p.link||'';$('fImg').value='';$('fPrev').src=p.img||'';$('fPrev').style.display=p.img?'block':'none';
+  setPos();$('bDel').style.display=p.id?'':'none';
+  if(!$('dEdit').open)$('dEdit').showModal();
+}
+function setPos(){$('fPos').textContent=editing.lat!=null?`${editing.lat.toFixed(5)}, ${editing.lng.toFixed(5)}`:'noch nicht gesetzt'}
+function grab(){editing.name=$('fName').value;editing.comment=$('fCom').value;editing.hours=$('fHours').value;editing.cat=$('fCat').value;editing.sub=$('fSub').value;editing.link=$('fLink').value}
+$('bAdd').onclick=()=>openEdit({});
+$('fCat').onchange=()=>fillSubSel($('fCat').value,'');
+$('bParse').onclick=()=>{
+  const r=parseLink($('fLink').value);
+  if(!r){toast('Keine Koordinaten gefunden. Bei Kurzlinks (goo.gl) den Link im Browser öffnen und die lange Adresse kopieren.');return}
+  editing.lat=r.lat;editing.lng=r.lng;if(r.name&&!$('fName').value)$('fName').value=r.name;setPos();toast('Position übernommen');
+};
+$('bSearch').onclick=async()=>{
+  const q=$('fName').value.trim();if(!q)return;
+  try{const r=await (await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&viewbox='+map.getBounds().pad(1).toBBoxString()+'&q='+encodeURIComponent(q))).json();
+    if(!r[0]){toast('Nichts gefunden');return}
+    editing.lat=+r[0].lat;editing.lng=+r[0].lon;setPos();toast('Gefunden: '+r[0].display_name.slice(0,60));
+  }catch(e){toast('Suche fehlgeschlagen')}
+};
+$('bPick').onclick=()=>{grab();$('dEdit').close();pickMode=true;toast('Tippe auf die Karte, um die Position zu setzen')};
+$('bNewSub').onclick=()=>{
+  const n=prompt('Name der Unterkategorie (z. B. Bier):');if(!n)return;
+  const e=prompt('Emoji dafür (z. B. 🍺):','📍')||'📍';
+  const s={id:uid(),cat:$('fCat').value,n:n.trim(),e:e.trim()};subs.push(s);saveSubs();fillSubSel(s.cat,s.id);
+};
+$('fImg').onchange=e=>{
+  const f=e.target.files[0];if(!f)return;const im=new Image();
+  im.onload=()=>{const w=Math.min(480,im.width),h=im.height*w/im.width,c=document.createElement('canvas');c.width=w;c.height=h;
+    c.getContext('2d').drawImage(im,0,0,w,h);editing.img=c.toDataURL('image/jpeg',.7);$('fPrev').src=editing.img;$('fPrev').style.display='block'};
+  im.src=URL.createObjectURL(f);
+};
+$('bSave').onclick=()=>{
+  grab();
+  if(!editing.name.trim()){toast('Bitte einen Namen eingeben');return}
+  if(editing.lat==null){toast('Bitte eine Position setzen');return}
+  savePlace({id:editing.id||uid(),name:editing.name.trim(),lat:editing.lat,lng:editing.lng,cat:editing.cat,sub:editing.sub||'',
+    comment:editing.comment,hours:editing.hours,link:editing.link||'',img:editing.img||'',goal:!!editing.goal});
+  $('dEdit').close();select(editing.id||places[places.length-1].id);
+};
+$('bCancel').onclick=()=>$('dEdit').close();
+$('bDel').onclick=()=>{if(confirm('Eintrag löschen?')){delPlace(editing.id);$('dEdit').close()}};
+
+/* ---------- Menü ---------- */
+$('bMenu').onclick=()=>$('dMenu').showModal();
+$('mClose').onclick=()=>$('dMenu').close();
+$('mGoals').onclick=()=>{onlyGoals=!onlyGoals;$('mGoals').textContent=onlyGoals?'⭐ Alle Einträge anzeigen':'⭐ Nur Tagesziele anzeigen';render();$('dMenu').close()};
+$('mClear').onclick=()=>{if(confirm('Alle Tagesziele entfernen?')){places.filter(p=>p.goal).forEach(p=>savePlace({...p,goal:false}));$('dMenu').close()}};
+$('mSubs').onclick=()=>{
+  $('dMenu').close();
+  const l=subs.map((s,i)=>`${i+1}: ${s.e} ${s.n} (${CATS[s.cat].n})`).join('\n')||'(keine)';
+  const n=prompt('Unterkategorien:\n'+l+'\n\nNummer zum Löschen eingeben:');
+  const i=parseInt(n)-1;if(subs[i]&&confirm(`„${subs[i].n}" löschen?`)){const id=subs[i].id;subs.splice(i,1);
+    places.filter(p=>p.sub===id).forEach(p=>savePlace({...p,sub:''}));saveSubs()}
+};
+$('mExp').onclick=()=>{
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({places,subs})],{type:'application/json'}));
+  a.download='urlaubskarte-'+new Date().toISOString().slice(0,10)+'.json';a.click();$('dMenu').close();
+};
+$('mImp').onclick=()=>$('fImp').click();
+$('fImp').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  try{const d=JSON.parse(await f.text());
+    (d.subs||[]).forEach(s=>{if(!subs.find(x=>x.id===s.id))subs.push(s)});saveSubs();
+    (d.places||[]).forEach(savePlace);toast((d.places||[]).length+' Einträge importiert');$('dMenu').close();
+  }catch(err){toast('Datei nicht lesbar')}
+};
+$('mSync').onclick=()=>{$('dMenu').close();$('sCfg').value=LS('uk_fbcfg')?JSON.stringify(LS('uk_fbcfg')):'';$('sCode').value=localStorage.getItem('uk_code')||'';$('dSync').showModal()};
+$('sCancel').onclick=()=>$('dSync').close();
+$('sOff').onclick=()=>{localStorage.removeItem('uk_fbcfg');localStorage.removeItem('uk_code');location.reload()};
+$('sSave').onclick=()=>{
+  try{
+    let t=$('sCfg').value;const m=t.match(/\{[\s\S]*\}/);if(!m)throw 0;
+    const cfg=(new Function('return ('+m[0]+')'))();
+    const code=$('sCode').value.trim();if(!cfg.projectId||code.length<6)throw 0;
+    localStorage.setItem('uk_fbcfg',JSON.stringify(cfg));localStorage.setItem('uk_code',code);location.reload();
+  }catch(e){toast('Konfiguration oder Reisecode (min. 6 Zeichen) ungültig')}
+};
+
+/* ---------- Reiseziel ---------- */
+function openTrip(){ $('tQ').value='';$('tRes').innerHTML='';$('tName').value=trip?trip.name:'';$('dTrip').showModal();setTimeout(()=>$('tQ').focus(),50) }
+$('mTrip').onclick=()=>{$('dMenu').close();openTrip()};
+$('tCancel').onclick=()=>$('dTrip').close();
+let tFound=[];
+async function tripSearch(){
+  const q=$('tQ').value.trim(); if(!q)return;
+  $('tRes').innerHTML='<span style="color:var(--mut)">Suche …</span>';
+  try{
+    tFound=await (await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=5&accept-language=de&q='+encodeURIComponent(q))).json();
+    $('tRes').innerHTML=tFound.map((r,i)=>`<button data-t="${i}" style="text-align:left">${esc(r.display_name)}</button>`).join('')||'<span style="color:var(--mut)">Nichts gefunden</span>';
+  }catch(e){$('tRes').innerHTML='<span style="color:#d32f2f">Suche fehlgeschlagen (Internet?)</span>'}
+}
+$('tSearch').onclick=tripSearch;
+$('tQ').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();tripSearch()}};
+$('tRes').onclick=e=>{
+  const b=e.target.closest('button[data-t]'); if(!b)return; const r=tFound[+b.dataset.t];
+  const bb=r.boundingbox.map(Number); // [süd, nord, west, ost]
+  const z=Math.min(15,map.getBoundsZoom([[bb[0],bb[2]],[bb[1],bb[3]]]));
+  const name=$('tName').value.trim()||r.display_name.split(',')[0];
+  saveTrip({name,lat:+r.lat,lng:+r.lon,z}); $('dTrip').close(); toast('Reiseziel: '+name);
+};
+$('tHere').onclick=()=>{
+  const c=map.getCenter(), name=$('tName').value.trim()||(trip&&trip.name)||'Meine Reise';
+  saveTrip({name,lat:c.lat,lng:c.lng,z:map.getZoom()},false); $('dTrip').close(); toast('Reiseziel gespeichert');
+};
+
+/* ---------- Offline-Helfer (Service Worker) ---------- */
+if('serviceWorker' in navigator && isSecureContext) navigator.serviceWorker.register('sw.js').catch(()=>{});
+
+render();showTrip(false);initSync();
+if(!trip) openTrip();
+</script>
+</body>
+</html>
