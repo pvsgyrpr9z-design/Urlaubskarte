@@ -4,12 +4,13 @@
    Strategie:
    - App selbst (index.html, Icons …): erst Internet versuchen, sonst gespeicherte Kopie.
      So kommen Updates von GitHub sofort an, und offline startet trotzdem alles.
-   - Bibliotheken (Leaflet, Firebase): einmal laden, dann aus dem Speicher.
+   - Bibliotheken (Leaflet, Firebase, QR-Code): einmal laden, dann aus dem Speicher.
+   - Firebase-Datenverkehr selbst lässt er in Ruhe, den Offline-Speicher dafür macht Firebase selbst.
    - Kartenkacheln: was man schon angesehen hat, bleibt offline sichtbar (max. ~1500 Kacheln).
    Bei größeren Änderungen an dieser Datei die Versionsnummer erhöhen. */
-const V = 'v1';
+const V = 'v2';
 const APP = 'app-' + V, LIB = 'lib-' + V, TILES = 'tiles-' + V, MAX_TILES = 1500;
-const SHELL = ['./', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'apple-touch-icon.png'];
+const SHELL = ['./', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'apple-touch-icon.png', 'qrcode.js'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(APP).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));

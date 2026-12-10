@@ -94,16 +94,14 @@ dialog input,dialog select,dialog textarea{width:100%;padding:7px;border:1px sol
     <button id="mExp">⬇️ Export (Datei)</button>
     <button id="mImp">⬆️ Import (Datei)</button>
     <input type="file" id="fImp" accept=".json" hidden>
-    <button id="mSync">☁️ Sync einrichten</button>
+    <button id="mGroup">👥 Gruppe &amp; Freunde einladen</button>
     <button id="mClose">Schließen</button>
   </div></dialog>
 
-<dialog id="dSync"><b>Sync einrichten</b>
-  <label>Firebase-Konfiguration (aus der Firebase-Konsole einfügen)</label>
-  <textarea id="sCfg" rows="7" placeholder="const firebaseConfig = { apiKey: ..., projectId: ... };"></textarea>
-  <label>Reisecode (auf allen Handys gleich, möglichst lang und zufällig)</label>
-  <input id="sCode">
-  <div class="row" style="margin-top:12px"><button id="sSave" class="pri">Speichern &amp; neu laden</button><button id="sOff">Sync aus</button><button id="sCancel">Abbrechen</button></div>
+<!-- Gruppen-Dialog: Inhalt wird je nach Zustand (in Gruppe / nicht in Gruppe) per JavaScript gefüllt -->
+<dialog id="dGroup"><b>👥 Gruppenreise</b>
+  <div id="gBody"></div>
+  <div style="display:grid;margin-top:12px"><button id="gClose">Schließen</button></div>
 </dialog>
 <dialog id="dTrip"><b>Reiseziel wählen</b>
   <label>Stadt oder Region suchen</label>
@@ -120,9 +118,18 @@ dialog input,dialog select,dialog textarea{width:100%;padding:7px;border:1px sol
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script>
-/* Optional: hier fest eintragen, dann müssen die Handys nichts mehr einrichten.
-   Beispiel: const FB_CONFIG = {apiKey:"...",projectId:"..."}; const TRIP_CODE = "mein-langer-code"; */
-const FB_CONFIG = null, TRIP_CODE = "";
+/* ---------- Firebase: Zugangsdaten deines Projekts ----------
+   Diese Werte sind NICHT geheim. Sie sagen nur, WELCHES Firebase-Projekt die App benutzt.
+   Wer was lesen oder schreiben darf, regeln die Sicherheitsregeln in der Firebase-Konsole. */
+const FB_CONFIG = {
+  apiKey: "AIzaSyCg-FhPxGmtExRSE_zy74wH1YjBNEXnq6c",
+  authDomain: "urlaub-c16c8.firebaseapp.com",
+  projectId: "urlaub-c16c8",
+  storageBucket: "urlaub-c16c8.firebasestorage.app",
+  messagingSenderId: "937830943462",
+  appId: "1:937830943462:web:93106b3a5e45a01e120927"
+};
+const FB_VER = '10.12.2'; // Version der Firebase-Bibliothek
 
 const CATS = {
   essen:{n:'Essen',c:'#e53935',e:'🍽️'}, bar:{n:'Bar',c:'#8e24aa',e:'🍸'},
@@ -155,29 +162,141 @@ function saveTrip(t,fly=true){
   trip=t; cacheLocal(); showTrip(fly);
   if(cloud) cloud.cfg.doc('trip').set(trip).catch(()=>toast('Sync-Fehler'));
 }
-function saveSubs(){ cacheLocal(); render(); if(cloud) cloud.cfg.doc('subs').set({list:subs}).catch(()=>toast('Sync-Fehler')); }
+/* Unterkategorien liegen in der Cloud einzeln (ein Dokument pro Unterkategorie).
+   So überschreiben sich zwei Leute nicht gegenseitig, wenn sie gleichzeitig eine anlegen. */
+function putSub(s){ cacheLocal(); render(); if(cloud) cloud.subs.doc(s.id).set(s).catch(syncErr); }
+function removeSub(id){ cacheLocal(); render(); if(cloud) cloud.subs.doc(id).delete().catch(syncErr); }
+function syncErr(e){ console.error(e); toast('Sync-Fehler: '+(e&&e.code||'unbekannt')); }
+
+/* ---------- Gruppenreise (gemeinsame Daten über Firebase) ----------
+   So funktioniert es:
+   - Jede Gruppe hat eine lange Zufalls-ID (die "Gruppen-ID"). Sie steckt im Einladungslink.
+   - Nur wer die ID kennt, findet die Daten. Die Sicherheitsregeln verbieten das Auflisten aller Gruppen.
+   - Jedes Handy meldet sich still "anonym" bei Firebase an (ohne Name/Passwort).
+   - Firebase speichert alles zusätzlich auf dem Handy. Offline gemachte Änderungen
+     werden automatisch nachgeschickt, sobald wieder Internet da ist.
+   Speicherorte in Firestore:  trips/<Gruppen-ID>/places/…   /subs/…   /cfg/trip */
+let groupId = localStorage.getItem('uk_group') || '';
+let fs = null, syncing = false;
+const setSt = t => $('st').textContent = '· ' + t;
+const inviteLink = () => location.origin + location.pathname + '#join=' + groupId;
+
+function newGroupId(){ // 24 Zeichen aus 56 möglichen ≈ nicht zu erraten
+  const a='ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+  return [...crypto.getRandomValues(new Uint8Array(24))].map(x=>a[x%a.length]).join('');
+}
+function backupLocal(){ localStorage.setItem('uk_backup',JSON.stringify({places,subs,trip,at:Date.now()})); }
+
+function startGroup(){
+  if(!confirm('Neue Gruppenreise starten?\n\nDeine Orte, Unterkategorien und das Reiseziel werden in die Gruppe hochgeladen. Danach kannst du Freunde per Link oder QR-Code einladen.'))return;
+  localStorage.setItem('uk_group',newGroupId()); localStorage.setItem('uk_upload','all');
+  location.reload();
+}
+function joinGroup(id){
+  if(id===groupId){toast('Du bist schon in dieser Gruppe');return}
+  if(groupId&&!confirm('Du bist schon in einer anderen Gruppe. Wechseln?'))return;
+  let keep=false;
+  if(!groupId&&places.length) keep=confirm(`Du trittst einer Gruppenreise bei.\n\nSollen deine ${places.length} bisherigen Orte in die Gruppe übernommen werden?\n\nOK = übernehmen\nAbbrechen = nur die Orte der Gruppe anzeigen`);
+  backupLocal(); // Sicherheitskopie der bisherigen Daten, falls man es sich anders überlegt
+  if(!keep){places=[];subs=[];trip=null;localStorage.removeItem('uk_trip')}
+  cacheLocal();
+  localStorage.setItem('uk_group',id); localStorage.setItem('uk_upload',keep?'places':'');
+  location.reload(); return true;
+}
+function leaveGroup(){
+  if(!confirm('Gruppe auf diesem Handy verlassen?\n\nDie Orte bleiben als Kopie auf deinem Handy, Änderungen werden aber nicht mehr geteilt. Die Gruppe selbst bleibt für die anderen bestehen.'))return;
+  localStorage.removeItem('uk_group'); location.reload();
+}
+/* Einladungslink geöffnet? (…/Urlaubskarte/#join=ABC…) */
+function readInvite(){
+  const m=location.hash.match(/join=([A-Za-z0-9]{20,})/); if(!m)return false;
+  history.replaceState(null,'',location.pathname+location.search); // Code aus der Adresszeile entfernen
+  return joinGroup(m[1])===true; // false = abgebrochen, dann normal weiter
+}
 
 function loadScript(src){return new Promise((res,rej)=>{const s=document.createElement('script');s.src=src;s.onload=res;s.onerror=rej;document.head.appendChild(s)})}
+function retryWhenOnline(){ setSt('📴 offline'); addEventListener('online',initSync,{once:true}); }
+
 async function initSync(){
-  let cfg=FB_CONFIG, code=TRIP_CODE;
-  if(!cfg){cfg=LS('uk_fbcfg');code=localStorage.getItem('uk_code')||''}
-  if(!cfg||!code){$('st').textContent='· 📱 lokal';return}
+  if(!groupId){setSt('📱 nur dieses Handy');return}
+  if(syncing||cloud)return; syncing=true;
   try{
-    await loadScript('https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js');
-    await loadScript('https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js');
-    firebase.initializeApp(cfg);
-    const fs=firebase.firestore(); fs.enablePersistence({synchronizeTabs:true}).catch(()=>{});
-    const base=fs.collection('trips').doc(code);
-    cloud={places:base.collection('places'),cfg:base.collection('cfg')};
-    // Beim ersten Verbinden vorhandene lokale Daten hochladen, falls die Cloud leer ist
-    const first=await cloud.places.limit(1).get();
-    if(first.empty&&places.length){places.forEach(p=>cloud.places.doc(p.id).set(p));if(subs.length)cloud.cfg.doc('subs').set({list:subs});if(trip)cloud.cfg.doc('trip').set(trip)}
-    cloud.places.onSnapshot(s=>{places=s.docs.map(d=>({...d.data(),id:d.id}));cacheLocal();render()});
-    cloud.cfg.doc('subs').onSnapshot(d=>{if(d.exists){subs=d.data().list||[];cacheLocal();render()}});
-    cloud.cfg.doc('trip').onSnapshot(d=>{if(d.exists){const t=d.data();const moved=!trip||t.lat!==trip.lat||t.lng!==trip.lng;trip=t;cacheLocal();showTrip(moved)}});
-    $('st').textContent='· ☁️ synchron';
-  }catch(e){cloud=null;$('st').textContent='· 📱 lokal (Sync-Fehler)'}
+    // 1. Firebase-Bibliothek laden (nach dem ersten Mal kommt sie aus dem Offline-Speicher)
+    if(!window.firebase){
+      setSt('⏳ verbinde …');
+      for(const f of ['app','auth','firestore']) await loadScript(`https://www.gstatic.com/firebasejs/${FB_VER}/firebase-${f}-compat.js`);
+    }
+    if(!fs){
+      firebase.initializeApp(FB_CONFIG);
+      fs=firebase.firestore();
+      fs.enablePersistence({synchronizeTabs:true}).catch(()=>{}); // Offline-Speicher auf dem Handy
+    }
+    // 2. Anonym anmelden (das Handy merkt sich die Anmeldung, offline geht es also weiter)
+    const user=await new Promise(res=>{const off=firebase.auth().onAuthStateChanged(u=>{off();res(u)})});
+    if(!user) await firebase.auth().signInAnonymously();
+  }catch(e){ console.error(e); syncing=false; retryWhenOnline(); return; }
+
+  // 3. Auf die Daten der Gruppe zeigen
+  const base=fs.collection('trips').doc(groupId);
+  cloud={places:base.collection('places'),subs:base.collection('subs'),cfg:base.collection('cfg')};
+
+  // 4. Beim Starten/Beitreten die eigenen Daten einmalig hochladen
+  const up=localStorage.getItem('uk_upload');
+  if(up){
+    const b=fs.batch();
+    places.forEach(p=>b.set(cloud.places.doc(p.id),p));
+    subs.forEach(s=>b.set(cloud.subs.doc(s.id),s));
+    if(up==='all'&&trip) b.set(cloud.cfg.doc('trip'),trip);
+    b.commit().catch(syncErr);
+    localStorage.removeItem('uk_upload');
+  }
+
+  // 5. Live zuhören: Jede Änderung (von dir oder anderen) kommt hier an
+  cloud.places.onSnapshot({includeMetadataChanges:true},s=>{
+    places=s.docs.map(d=>({...d.data(),id:d.id})); cacheLocal(); render();
+    setSt(s.metadata.hasPendingWrites?'⏫ sendet …':s.metadata.fromCache?'📴 offline':'☁️ Gruppe');
+  },e=>{console.error(e);setSt('⚠️ kein Zugriff')});
+  cloud.subs.onSnapshot(s=>{subs=s.docs.map(d=>({...d.data(),id:d.id}));cacheLocal();render()},syncErr);
+  cloud.cfg.doc('trip').onSnapshot(d=>{if(d.exists){const t=d.data();const moved=!trip||t.lat!==trip.lat||t.lng!==trip.lng;trip=t;cacheLocal();showTrip(moved)}},syncErr);
+  syncing=false;
 }
+
+/* ---------- Gruppen-Dialog ---------- */
+async function openGroup(){
+  const b=$('gBody');
+  if(!groupId){
+    b.innerHTML=`<p>Im Moment liegen deine Orte nur auf diesem Handy.</p>
+      <p>Starte eine Gruppenreise, dann sehen alle, die du einlädst, dieselben Orte und können eigene hinzufügen.</p>
+      <div style="display:grid;gap:8px"><button class="pri" id="gStart">👥 Gruppenreise starten</button></div>
+      <label>Oder: Einladungslink von jemand anderem einfügen</label>
+      <div class="row"><input id="gLink" placeholder="https://…#join=…"><button id="gJoin">Beitreten</button></div>`;
+    $('gStart').onclick=startGroup;
+    $('gJoin').onclick=()=>{const m=$('gLink').value.match(/join=([A-Za-z0-9]{20,})/);if(m)joinGroup(m[1]);else toast('Das ist kein gültiger Einladungslink')};
+  }else{
+    const link=inviteLink();
+    b.innerHTML=`<p>Freunde scannen diesen QR-Code mit der iPhone-Kamera oder öffnen den Link. Danach sehen sie alle Orte der Gruppe.</p>
+      <div id="gQr" style="background:#fff;border-radius:8px;padding:8px;max-width:260px;margin:0 auto"></div>
+      <label>Einladungslink</label><input id="gLinkShow" readonly value="${esc(link)}">
+      <div style="display:grid;gap:8px;margin-top:8px">
+        <button class="pri" id="gShare">📤 Link teilen (WhatsApp, Nachrichten …)</button>
+        <button class="danger" id="gLeave">Gruppe auf diesem Handy verlassen</button>
+      </div>
+      <p style="font-size:12px;color:var(--mut)">Wichtig: Wer den Link hat, kann die Orte sehen und ändern. Teile ihn nur mit deiner Reisegruppe.</p>`;
+    try{
+      if(!window.qrcode) await loadScript('qrcode.js');
+      const q=qrcode(0,'M'); q.addData(link); q.make();
+      $('gQr').innerHTML=q.createSvgTag({cellSize:6,margin:2});
+      const svg=$('gQr').querySelector('svg'); svg.removeAttribute('width'); svg.removeAttribute('height'); svg.style.width='100%'; svg.style.height='auto';
+    }catch(e){$('gQr').textContent='QR-Code konnte nicht erstellt werden.'}
+    $('gShare').onclick=async()=>{
+      try{ if(navigator.share) await navigator.share({title:'Urlaubskarte',text:'Komm in unsere Urlaubskarte:',url:link});
+           else{await navigator.clipboard.writeText(link);toast('Link kopiert')} }catch(e){}
+    };
+    $('gLeave').onclick=leaveGroup;
+  }
+  $('dGroup').showModal();
+}
+$('gClose').onclick=()=>$('dGroup').close();
 
 /* ---------- Karte ---------- */
 if(typeof L==='undefined'){$('map').innerHTML='<div style="padding:16px;color:#222">Kartenbibliothek konnte nicht geladen werden (Leaflet von cdnjs.cloudflare.com). Bitte Internetverbindung prüfen oder die Datei im normalen Browser öffnen.</div>';throw new Error('Leaflet fehlt')}
@@ -313,7 +432,7 @@ $('bPick').onclick=()=>{grab();$('dEdit').close();pickMode=true;toast('Tippe auf
 $('bNewSub').onclick=()=>{
   const n=prompt('Name der Unterkategorie (z. B. Bier):');if(!n)return;
   const e=prompt('Emoji dafür (z. B. 🍺):','📍')||'📍';
-  const s={id:uid(),cat:$('fCat').value,n:n.trim(),e:e.trim()};subs.push(s);saveSubs();fillSubSel(s.cat,s.id);
+  const s={id:uid(),cat:$('fCat').value,n:n.trim(),e:e.trim()};subs.push(s);putSub(s);fillSubSel(s.cat,s.id);
 };
 $('fImg').onchange=e=>{
   const f=e.target.files[0];if(!f)return;const im=new Image();
@@ -342,7 +461,7 @@ $('mSubs').onclick=()=>{
   const l=subs.map((s,i)=>`${i+1}: ${s.e} ${s.n} (${CATS[s.cat].n})`).join('\n')||'(keine)';
   const n=prompt('Unterkategorien:\n'+l+'\n\nNummer zum Löschen eingeben:');
   const i=parseInt(n)-1;if(subs[i]&&confirm(`„${subs[i].n}" löschen?`)){const id=subs[i].id;subs.splice(i,1);
-    places.filter(p=>p.sub===id).forEach(p=>savePlace({...p,sub:''}));saveSubs()}
+    places.filter(p=>p.sub===id).forEach(p=>savePlace({...p,sub:''}));removeSub(id)}
 };
 $('mExp').onclick=()=>{
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({places,subs})],{type:'application/json'}));
@@ -352,21 +471,11 @@ $('mImp').onclick=()=>$('fImp').click();
 $('fImp').onchange=async e=>{
   const f=e.target.files[0];if(!f)return;
   try{const d=JSON.parse(await f.text());
-    (d.subs||[]).forEach(s=>{if(!subs.find(x=>x.id===s.id))subs.push(s)});saveSubs();
+    (d.subs||[]).forEach(s=>{if(!subs.find(x=>x.id===s.id)){subs.push(s);putSub(s)}});
     (d.places||[]).forEach(savePlace);toast((d.places||[]).length+' Einträge importiert');$('dMenu').close();
   }catch(err){toast('Datei nicht lesbar')}
 };
-$('mSync').onclick=()=>{$('dMenu').close();$('sCfg').value=LS('uk_fbcfg')?JSON.stringify(LS('uk_fbcfg')):'';$('sCode').value=localStorage.getItem('uk_code')||'';$('dSync').showModal()};
-$('sCancel').onclick=()=>$('dSync').close();
-$('sOff').onclick=()=>{localStorage.removeItem('uk_fbcfg');localStorage.removeItem('uk_code');location.reload()};
-$('sSave').onclick=()=>{
-  try{
-    let t=$('sCfg').value;const m=t.match(/\{[\s\S]*\}/);if(!m)throw 0;
-    const cfg=(new Function('return ('+m[0]+')'))();
-    const code=$('sCode').value.trim();if(!cfg.projectId||code.length<6)throw 0;
-    localStorage.setItem('uk_fbcfg',JSON.stringify(cfg));localStorage.setItem('uk_code',code);location.reload();
-  }catch(e){toast('Konfiguration oder Reisecode (min. 6 Zeichen) ungültig')}
-};
+$('mGroup').onclick=()=>{$('dMenu').close();openGroup()};
 
 /* ---------- Reiseziel ---------- */
 function openTrip(){ $('tQ').value='';$('tRes').innerHTML='';$('tName').value=trip?trip.name:'';$('dTrip').showModal();setTimeout(()=>$('tQ').focus(),50) }
@@ -398,8 +507,8 @@ $('tHere').onclick=()=>{
 /* ---------- Offline-Helfer (Service Worker) ---------- */
 if('serviceWorker' in navigator && isSecureContext) navigator.serviceWorker.register('sw.js').catch(()=>{});
 
-render();showTrip(false);initSync();
-if(!trip) openTrip();
+render();showTrip(false);
+if(!readInvite()){ initSync(); if(!trip&&!groupId) openTrip(); }
 </script>
 </body>
 </html>
