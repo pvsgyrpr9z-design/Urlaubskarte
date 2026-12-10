@@ -57,6 +57,14 @@ dialog::backdrop{background:#0008}
 label{display:block;font-size:12px;color:var(--mut);margin-top:8px}
 dialog input,dialog select,dialog textarea{width:100%;padding:7px;border:1px solid var(--line);border-radius:8px;background:var(--card)}
 .row{display:flex;gap:6px}.row>*{flex:1}.row>button{flex:0 0 auto}
+/* Vorschlagsliste unter dem Namensfeld */
+#fRes{display:grid;gap:4px;margin-top:4px;font-size:13px}
+#fRes button.sug{text-align:left;display:flex;gap:8px;align-items:center;padding:6px 8px}
+#fRes .sug b{display:block;font-weight:600}
+#fRes .sug small{color:var(--mut)}
+#fRes .sug .em{font-size:18px}
+#fRes .sug .km{margin-left:auto;color:var(--mut);font-size:12px;white-space:nowrap}
+.ok{color:#2e9d4f}.err{color:#d32f2f}.mut{color:var(--mut)}
 #toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#222;color:#fff;padding:8px 14px;border-radius:8px;display:none;z-index:9999}
 </style>
 </head>
@@ -75,11 +83,11 @@ dialog input,dialog select,dialog textarea{width:100%;padding:7px;border:1px sol
 
 <dialog id="dEdit"><form method="dialog" id="fEdit" onsubmit="return false">
   <b id="dTitle">Neuer Ort</b>
-  <label>Google-Maps-Link oder Koordinaten („50.85, 4.35")</label>
-  <div class="row"><input id="fLink" placeholder="Link hier einfügen"><button type="button" id="bParse">Auslesen</button></div>
-  <label>Name</label>
-  <div class="row"><input id="fName"><button type="button" id="bSearch">Suchen</button></div>
-  <div id="fRes" style="display:grid;gap:4px;margin-top:4px;font-size:13px"></div>
+  <label>Name – einfach lostippen, Vorschläge erscheinen darunter</label>
+  <div class="row"><input id="fName" placeholder="z. B. Delirium Café" autocomplete="off"><button type="button" id="bSearch">🔍</button></div>
+  <div id="fRes"></div>
+  <label>…oder Google-Maps-Link / Koordinaten („50.85, 4.35") einfügen</label>
+  <div class="row"><input id="fLink" placeholder="Link hier einfügen" autocomplete="off"><button type="button" id="bParse">Auslesen</button></div>
   <label>Position: <span id="fPos">noch nicht gesetzt</span></label>
   <button type="button" id="bPick">📍 Auf Karte antippen</button>
   <div class="row"><div><label>Kategorie</label><select id="fCat"></select></div>
@@ -369,6 +377,7 @@ function render(){
         ${p.img?`<img src="${p.img}" alt="">`:''}
         ${p.addr?`<div>📫 ${esc(p.addr)}</div>`:''}
         ${p.hours?`<div>🕒 ${esc(p.hours).replace(/\n/g,'<br>')}</div>`:''}
+        ${/^https?:\/\//i.test(p.web||"")?`<div>🌐 <a href="${esc(p.web)}" target="_blank" rel="noopener">Webseite</a></div>`:''}
         ${p.comment?`<div style="margin-top:4px;white-space:pre-wrap">${esc(p.comment)}</div>`:''}
         <div class="acts">
           <button data-a="goal" data-id="${p.id}">${p.goal?'★ Ziel entfernen':'☆ Als Ziel'}</button>
@@ -426,33 +435,142 @@ function openEdit(p,keep){
 }
 function setPos(){$('fPos').textContent=editing.lat!=null?`${editing.lat.toFixed(5)}, ${editing.lng.toFixed(5)}`:'noch nicht gesetzt'}
 function grab(){editing.name=$('fName').value;editing.comment=$('fCom').value;editing.hours=$('fHours').value;editing.cat=$('fCat').value;editing.sub=$('fSub').value;editing.link=$('fLink').value}
-$('bAdd').onclick=()=>openEdit({});
+$('bAdd').onclick=()=>{openEdit({});setTimeout(()=>$('fName').focus(),50)};
 $('fCat').onchange=()=>fillSubSel($('fCat').value,'');
-$('bParse').onclick=()=>{
-  const r=parseLink($('fLink').value);
-  if(!r){toast('Keine Koordinaten gefunden. Bei Kurzlinks (goo.gl) den Link im Browser öffnen und die lange Adresse kopieren.');return}
-  editing.lat=r.lat;editing.lng=r.lng;if(r.name&&!$('fName').value)$('fName').value=r.name;if(r.addr)editing.addr=r.addr;setPos();toast('Position übernommen');
-};
-/* Ortssuche über OpenStreetMap (Nominatim). Erst nur im Umkreis des Kartenausschnitts suchen,
-   wenn dort nichts ist, überall. Bis zu 5 Treffer zur Auswahl anzeigen. */
-let fFound=[];
-$('bSearch').onclick=async()=>{
-  const q=$('fName').value.trim(), out=$('fRes'); if(!q){out.textContent='Bitte zuerst einen Namen eintippen';return}
-  out.innerHTML='<span style="color:var(--mut)">Suche …</span>';
-  const base='https://nominatim.openstreetmap.org/search?format=json&limit=5&accept-language=de&q='+encodeURIComponent(q)+'&viewbox='+map.getBounds().pad(2).toBBoxString();
+/* ---------- Orte schnell finden (Phase 3) ----------
+   Woher die Daten kommen (beides kostenlos, ohne Anmeldung, Daten von OpenStreetMap):
+   - Photon (photon.komoot.io): Vorschläge schon beim Tippen, Orte in der Nähe des Kartenausschnitts zuerst.
+   - Nominatim (nominatim.openstreetmap.org): holt zu EINEM gewählten Ort die Zusatzinfos
+     (Öffnungszeiten, Webseite). Für Vorschläge beim Tippen darf Nominatim laut Regeln nicht benutzt werden. */
+
+/* OpenStreetMap-Art des Ortes -> unsere Kategorie. null = unklar, dann bleibt die Auswahl wie sie ist. */
+function catFromOsm(k,v){
+  if(k==='amenity'){
+    if(['restaurant','fast_food','food_court'].includes(v))return'essen';
+    if(['bar','pub','biergarten','nightclub'].includes(v))return'bar';
+    if(['cafe','ice_cream'].includes(v))return'cafe';
+    if(['theatre','cinema','arts_centre','casino','planetarium','place_of_worship','marketplace'].includes(v))return'akt';
+  }
+  if(k==='shop'&&['bakery','pastry','confectionery','coffee','tea','chocolate'].includes(v))return'cafe';
+  if(k==='tourism'&&['attraction','museum','gallery','viewpoint','zoo','aquarium','theme_park','artwork'].includes(v))return'akt';
+  if(['historic','leisure'].includes(k))return'akt';
+  if(k==='natural'&&['beach','peak','waterfall','cave_entrance'].includes(v))return'akt';
+  return null;
+}
+/* Öffnungszeiten von OpenStreetMap ("Mo-Fr 09:00-18:00; Su off") lesbar auf Deutsch machen */
+function ohDe(s){
+  const T={Tu:'Di',We:'Mi',Th:'Do',Su:'So',PH:'Feiertage',SH:'Schulferien',Mar:'Mär',May:'Mai',Oct:'Okt',Dec:'Dez'};
+  return String(s).split(';').map(x=>x.trim()).filter(Boolean).map(x=>x
+    .replace(/\b(Tu|We|Th|Su|PH|SH|Mar|May|Oct|Dec)\b/g,m=>T[m])
+    .replace(/\b(off|closed)\b/gi,'geschlossen').replace(/24\/7/,'rund um die Uhr')
+    .replace(/\b0(\d):/g,'$1:').replace(/(\w)-(\w)/g,'$1–$2')).join('\n');
+}
+/* Adresse aus einem Photon-Treffer: "Straße 1, 1000 Stadt" */
+function photonAddr(p){
+  return [[p.street,p.housenumber].filter(Boolean).join(' '),[p.postcode,p.city||p.town||p.village].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+}
+const kmTxt=m=>m<1000?Math.round(m/10)*10+' m':(m/1000).toFixed(m<10000?1:0).replace('.',',')+' km';
+
+let sugList=[], sugCtl=null, sugTimer=null, sugQ='';
+async function photon(q,lat,lng,limit=6,signal){
+  const u='https://photon.komoot.io/api/?lang=de&limit='+(limit+4)+'&q='+encodeURIComponent(q)
+    +(lat!=null?'&lat='+lat.toFixed(4)+'&lon='+lng.toFixed(4)+'&zoom='+Math.max(10,Math.min(16,map.getZoom())):'');
+  const r=await fetch(u,{signal}); if(!r.ok)throw new Error('photon '+r.status);
+  const seen=new Set(); // Bushaltestellen raus, doppelte Treffer raus
+  return ((await r.json()).features||[]).filter(f=>{const p=f.properties,id=p.osm_type+p.osm_id;
+    if(p.osm_key==='public_transport'||(p.osm_key==='highway'&&['bus_stop','platform'].includes(p.osm_value))||seen.has(id))return false;seen.add(id);return true}).slice(0,limit);
+}
+/* Vorschläge holen und anzeigen. now=true: sofort (Enter oder 🔍), sonst kurz warten, bis man fertig getippt hat. */
+function suggest(now){
+  clearTimeout(sugTimer);
+  const q=$('fName').value.trim(), out=$('fRes');
+  if(/^https?:\/\/|^-?\d+(\.\d+)?\s*[,;\s]\s*-?\d+(\.\d+)?$/.test(q)){ // Link ins Namensfeld eingefügt? -> ab ins Linkfeld
+    $('fLink').value=q; $('fName').value=''; out.innerHTML=''; applyLink(); return;
+  }
+  if(q.length<3&&!now){out.innerHTML='';return}
+  if(!q){out.innerHTML='<span class="mut">Bitte zuerst einen Namen eintippen</span>';return}
+  sugTimer=setTimeout(async()=>{
+    if(sugCtl)sugCtl.abort(); sugCtl=new AbortController(); sugQ=q;
+    out.innerHTML='<span class="mut">Suche …</span>';
+    const c=map.getCenter();
+    try{
+      sugList=(await photon(q,c.lat,c.lng,6,sugCtl.signal)).map(f=>{const p=f.properties,[lng,lat]=f.geometry.coordinates;
+        return{name:p.name||q,addr:photonAddr(p),place:[p.city,p.country].filter(Boolean).join(', '),lat,lng,
+          cat:catFromOsm(p.osm_key,p.osm_value),osm:p.osm_type+p.osm_id,d:dist({lat:c.lat,lng:c.lng},{lat,lng})}});
+    }catch(e){
+      if(e.name==='AbortError')return;
+      if(!now){out.innerHTML='<span class="err">Keine Vorschläge (Internet?). Mit 🔍 nochmal versuchen.</span>';return}
+      try{ // Ersatz, falls Photon gerade nicht geht: Nominatim (nur bei Klick auf 🔍 erlaubt)
+        const r=await (await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=5&accept-language=de&q='+encodeURIComponent(q)+'&viewbox='+map.getBounds().pad(2).toBBoxString())).json();
+        sugList=r.map(x=>({name:x.name||x.display_name.split(',')[0],addr:x.display_name.split(',').slice(1,4).map(s=>s.trim()).join(', '),place:'',
+          lat:+x.lat,lng:+x.lon,cat:catFromOsm(x.class,x.type),osm:x.osm_type[0].toUpperCase()+x.osm_id,d:dist({lat:c.lat,lng:c.lng},{lat:+x.lat,lng:+x.lon})}));
+      }catch(e2){out.innerHTML='<span class="err">Suche fehlgeschlagen (Internet?)</span>';return}
+    }
+    if(sugQ!==$('fName').value.trim())return; // inzwischen weitergetippt
+    out.innerHTML=sugList.map((s,i)=>`<button type="button" class="sug" data-f="${i}">
+        <span class="em">${s.cat?CATS[s.cat].e:'📍'}</span>
+        <span><b>${esc(s.name)}</b><small>${esc(s.addr||s.place)}</small></span>
+        <span class="km">${kmTxt(s.d)}</span></button>`).join('')
+      ||'<span class="err">Nichts gefunden. Tipp: Stadt dazuschreiben (z. B. „Delirium Café Brüssel“) oder „Auf Karte antippen“.</span>';
+  },now?0:350);
+}
+$('fName').oninput=()=>suggest(false);
+$('fName').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();suggest(true)}};
+$('bSearch').onclick=()=>suggest(true);
+
+/* Zusatzinfos zu einem OpenStreetMap-Ort holen (Öffnungszeiten, Webseite) und ins Formular eintragen.
+   Überschreibt nichts, was schon ausgefüllt ist. */
+async function enrich(osm,ed){
   try{
-    fFound=await (await fetch(base+'&bounded=1')).json();
-    if(!fFound.length) fFound=await (await fetch(base)).json();
-    out.innerHTML=fFound.map((r,i)=>`<button type="button" data-f="${i}" style="text-align:left">📍 ${esc(r.display_name)}</button>`).join('')
-      ||'<span style="color:#d32f2f">Nichts gefunden. Tipp: Ort mit Stadt eingeben (z. B. „Delirium Café Brüssel“) oder „Auf Karte antippen“.</span>';
-  }catch(e){out.innerHTML='<span style="color:#d32f2f">Suche fehlgeschlagen (Internet?)</span>'}
-};
-$('fRes').onclick=e=>{
-  const b=e.target.closest('button[data-f]'); if(!b)return; const r=fFound[+b.dataset.f];
-  editing.lat=+r.lat;editing.lng=+r.lon;setPos();
-  editing.addr=r.display_name.split(',').slice(1,4).map(x=>x.trim()).join(', '); // Adresse ohne den Namen davor
-  $('fRes').innerHTML='<span style="color:#2e9d4f">✓ Position übernommen: '+esc(r.display_name.split(',').slice(0,2).join(','))+'</span>';
-};
+    const r=(await (await fetch('https://nominatim.openstreetmap.org/lookup?format=json&extratags=1&accept-language=de&osm_ids='+osm)).json())[0];
+    if(!r||editing!==ed||!$('dEdit').open)return []; // Fenster inzwischen zu oder anderer Ort
+    const t=r.extratags||{}, got=[];
+    if(t.opening_hours&&!$('fHours').value.trim()){$('fHours').value=ohDe(t.opening_hours);got.push('Öffnungszeiten')}
+    const w=t.website||t['contact:website']; if(w&&/^https?:\/\//i.test(w)&&!ed.web){ed.web=w;got.push('Webseite')}
+    return got;
+  }catch(e){return []}
+}
+/* Gewählten Ort ins Formular übernehmen */
+async function takePlace(s){
+  const ed=editing;
+  $('fName').value=s.name; ed.lat=s.lat; ed.lng=s.lng; setPos();
+  if(s.addr)ed.addr=s.addr;
+  if(s.cat&&$('fCat').value!==s.cat){$('fCat').value=s.cat;fillSubSel(s.cat,'')}
+  const msg='✓ '+esc(s.name)+' übernommen'+(s.cat?' · Kategorie '+CATS[s.cat].n:'');
+  $('fRes').innerHTML=`<span class="ok">${msg}</span> <span class="mut">· suche Öffnungszeiten …</span>`;
+  const got=s.osm?await enrich(s.osm,ed):[];
+  if(editing!==ed)return;
+  $('fRes').innerHTML=`<span class="ok">${msg}${got.length?' · '+got.join(' und ')+' ergänzt':''}</span>`
+    +(got.includes('Öffnungszeiten')?'<br><span class="mut">Öffnungszeiten stammen von OpenStreetMap, bitte kurz prüfen.</span>':
+      s.osm?'<br><span class="mut">Keine Öffnungszeiten bei OpenStreetMap hinterlegt.</span>':'');
+}
+$('fRes').onclick=e=>{ const b=e.target.closest('button[data-f]'); if(b)takePlace(sugList[+b.dataset.f]); };
+
+/* Google-Link oder Koordinaten auslesen. Steht ein Name im Link, wird derselbe Ort bei
+   OpenStreetMap gesucht (max. 250 m entfernt), um Kategorie und Öffnungszeiten zu ergänzen. */
+async function applyLink(quiet){
+  const r=parseLink($('fLink').value);
+  if(!r){ if(!quiet)toast(/goo\.gl/.test($('fLink').value)?'Kurzlinks (goo.gl) gehen nicht. Link im Browser öffnen und die lange Adresse kopieren.':'Keine Koordinaten gefunden'); return }
+  const ed=editing;
+  ed.lat=r.lat;ed.lng=r.lng;if(r.addr)ed.addr=r.addr;setPos();
+  if(r.name&&!$('fName').value.trim())$('fName').value=r.name;
+  const name=$('fName').value.trim();
+  if(!name){$('fRes').innerHTML='<span class="ok">✓ Position übernommen</span>';return}
+  $('fRes').innerHTML='<span class="ok">✓ Position übernommen</span> <span class="mut">· suche Details …</span>';
+  let hit=null;
+  try{
+    const lc=x=>x.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'');
+    hit=(await photon(name,r.lat,r.lng,5)).map(f=>({p:f.properties,lat:f.geometry.coordinates[1],lng:f.geometry.coordinates[0]}))
+      .find(f=>f.p.name&&dist(r,f)<250&&(lc(f.p.name).includes(lc(name).slice(0,6))||lc(name).includes(lc(f.p.name).slice(0,6))));
+  }catch(e){}
+  if(editing!==ed)return;
+  if(!hit){$('fRes').innerHTML='<span class="ok">✓ Position übernommen</span><br><span class="mut">Keine weiteren Infos bei OpenStreetMap gefunden.</span>';return}
+  // Position bleibt die aus dem Google-Link, nur Details von OpenStreetMap ergänzen
+  await takePlace({name,addr:ed.addr||photonAddr(hit.p),lat:r.lat,lng:r.lng,cat:catFromOsm(hit.p.osm_key,hit.p.osm_value),osm:hit.p.osm_type+hit.p.osm_id});
+}
+$('bParse').onclick=()=>applyLink(false);
+/* Link eingefügt -> sofort auslesen, ohne extra Knopf */
+$('fLink').onpaste=()=>setTimeout(()=>applyLink(true),0);
 $('bPick').onclick=()=>{grab();$('dEdit').close();pickMode=true;toast('Tippe auf die Karte, um die Position zu setzen')};
 $('bNewSub').onclick=()=>{
   const n=prompt('Name der Unterkategorie (z. B. Bier):');if(!n)return;
@@ -470,7 +588,7 @@ $('bSave').onclick=()=>{
   if(!editing.name.trim()){toast('Bitte einen Namen eingeben');return}
   if(editing.lat==null){toast('Bitte eine Position setzen');return}
   savePlace({id:editing.id||uid(),name:editing.name.trim(),lat:editing.lat,lng:editing.lng,cat:editing.cat,sub:editing.sub||'',
-    comment:editing.comment,hours:editing.hours,link:editing.link||'',addr:editing.addr||'',img:editing.img||'',goal:!!editing.goal});
+    comment:editing.comment,hours:editing.hours,link:editing.link||'',addr:editing.addr||'',web:editing.web||'',img:editing.img||'',goal:!!editing.goal});
   $('dEdit').close();select(editing.id||places[places.length-1].id);
 };
 $('bCancel').onclick=()=>$('dEdit').close();
