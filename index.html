@@ -74,6 +74,7 @@ dialog input,dialog select,dialog textarea{width:100%;padding:7px;border:1px sol
   <div class="row"><input id="fLink" placeholder="Link hier einfügen"><button type="button" id="bParse">Auslesen</button></div>
   <label>Name</label>
   <div class="row"><input id="fName"><button type="button" id="bSearch">Suchen</button></div>
+  <div id="fRes" style="display:grid;gap:4px;margin-top:4px;font-size:13px"></div>
   <label>Position: <span id="fPos">noch nicht gesetzt</span></label>
   <button type="button" id="bPick">📍 Auf Karte antippen</button>
   <div class="row"><div><label>Kategorie</label><select id="fCat"></select></div>
@@ -138,7 +139,9 @@ const CATS = {
 const $ = id => document.getElementById(id);
 const esc = s => String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const uid = () => Date.now().toString(36)+Math.random().toString(36).slice(2,6);
-const toast = t => {const e=$('toast');e.textContent=t;e.style.display='block';clearTimeout(toast.t);toast.t=setTimeout(()=>e.style.display='none',2500)};
+/* Hinweis unten einblenden. Ist gerade ein Fenster (Dialog) offen, kommt der Hinweis IN das Fenster,
+   sonst läge er unsichtbar dahinter. */
+const toast = t => {const e=$('toast');(document.querySelector('dialog[open]')||document.body).appendChild(e);e.textContent=t;e.style.display='block';clearTimeout(toast.t);toast.t=setTimeout(()=>e.style.display='none',2500)};
 
 let places=[], subs=[], selId=null, near=null, onlyGoals=false, fCats=new Set(), fSub=null;
 let editing=null, pickMode=false, cloud=null;
@@ -409,7 +412,7 @@ function openEdit(p,keep){
   $('fCat').value=p.cat||'essen'; fillSubSel($('fCat').value,p.sub);
   $('fName').value=p.name||'';$('fCom').value=p.comment||'';$('fHours').value=p.hours||'';
   $('fLink').value=p.link||'';$('fImg').value='';$('fPrev').src=p.img||'';$('fPrev').style.display=p.img?'block':'none';
-  setPos();$('bDel').style.display=p.id?'':'none';
+  setPos();$('fRes').innerHTML='';$('bDel').style.display=p.id?'':'none';
   if(!$('dEdit').open)$('dEdit').showModal();
 }
 function setPos(){$('fPos').textContent=editing.lat!=null?`${editing.lat.toFixed(5)}, ${editing.lng.toFixed(5)}`:'noch nicht gesetzt'}
@@ -421,12 +424,24 @@ $('bParse').onclick=()=>{
   if(!r){toast('Keine Koordinaten gefunden. Bei Kurzlinks (goo.gl) den Link im Browser öffnen und die lange Adresse kopieren.');return}
   editing.lat=r.lat;editing.lng=r.lng;if(r.name&&!$('fName').value)$('fName').value=r.name;setPos();toast('Position übernommen');
 };
+/* Ortssuche über OpenStreetMap (Nominatim). Erst nur im Umkreis des Kartenausschnitts suchen,
+   wenn dort nichts ist, überall. Bis zu 5 Treffer zur Auswahl anzeigen. */
+let fFound=[];
 $('bSearch').onclick=async()=>{
-  const q=$('fName').value.trim();if(!q)return;
-  try{const r=await (await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&viewbox='+map.getBounds().pad(1).toBBoxString()+'&q='+encodeURIComponent(q))).json();
-    if(!r[0]){toast('Nichts gefunden');return}
-    editing.lat=+r[0].lat;editing.lng=+r[0].lon;setPos();toast('Gefunden: '+r[0].display_name.slice(0,60));
-  }catch(e){toast('Suche fehlgeschlagen')}
+  const q=$('fName').value.trim(), out=$('fRes'); if(!q){out.textContent='Bitte zuerst einen Namen eintippen';return}
+  out.innerHTML='<span style="color:var(--mut)">Suche …</span>';
+  const base='https://nominatim.openstreetmap.org/search?format=json&limit=5&accept-language=de&q='+encodeURIComponent(q)+'&viewbox='+map.getBounds().pad(2).toBBoxString();
+  try{
+    fFound=await (await fetch(base+'&bounded=1')).json();
+    if(!fFound.length) fFound=await (await fetch(base)).json();
+    out.innerHTML=fFound.map((r,i)=>`<button type="button" data-f="${i}" style="text-align:left">📍 ${esc(r.display_name)}</button>`).join('')
+      ||'<span style="color:#d32f2f">Nichts gefunden. Tipp: Ort mit Stadt eingeben (z. B. „Delirium Café Brüssel“) oder „Auf Karte antippen“.</span>';
+  }catch(e){out.innerHTML='<span style="color:#d32f2f">Suche fehlgeschlagen (Internet?)</span>'}
+};
+$('fRes').onclick=e=>{
+  const b=e.target.closest('button[data-f]'); if(!b)return; const r=fFound[+b.dataset.f];
+  editing.lat=+r.lat;editing.lng=+r.lon;setPos();
+  $('fRes').innerHTML='<span style="color:#2e9d4f">✓ Position übernommen: '+esc(r.display_name.split(',').slice(0,2).join(','))+'</span>';
 };
 $('bPick').onclick=()=>{grab();$('dEdit').close();pickMode=true;toast('Tippe auf die Karte, um die Position zu setzen')};
 $('bNewSub').onclick=()=>{
