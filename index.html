@@ -71,6 +71,7 @@ dialog input,dialog select,dialog textarea{width:100%;padding:7px;border:1px sol
 <body>
 <header>
   <h1>🗺️ <span id="tripName">Urlaubskarte</span> <small id="st" style="font-weight:400;color:var(--mut)"></small></h1>
+  <button id="bClip" title="Link aus Google Maps einfügen">📋</button>
   <button class="pri" id="bAdd">＋ Ort</button>
   <button id="bMenu">⋯</button>
 </header>
@@ -86,8 +87,8 @@ dialog input,dialog select,dialog textarea{width:100%;padding:7px;border:1px sol
   <label>Name – einfach lostippen, Vorschläge erscheinen darunter</label>
   <div class="row"><input id="fName" placeholder="z. B. Delirium Café" autocomplete="off"><button type="button" id="bSearch">🔍</button></div>
   <div id="fRes"></div>
-  <label>…oder Google-Maps-Link / Koordinaten („50.85, 4.35") einfügen</label>
-  <div class="row"><input id="fLink" placeholder="Link hier einfügen" autocomplete="off"><button type="button" id="bParse">Auslesen</button></div>
+  <label>…oder Google-Maps-Link / Koordinaten („50.85, 4.35") einfügen – 📋 holt ihn aus der Zwischenablage</label>
+  <div class="row"><input id="fLink" placeholder="Link hier einfügen" autocomplete="off"><button type="button" id="bClip2" title="Aus Zwischenablage einfügen">📋</button><button type="button" id="bParse">Auslesen</button></div>
   <label>Position: <span id="fPos">noch nicht gesetzt</span></label>
   <button type="button" id="bPick">📍 Auf Karte antippen</button>
   <div class="row"><div><label>Kategorie</label><select id="fCat"></select></div>
@@ -109,8 +110,27 @@ dialog input,dialog select,dialog textarea{width:100%;padding:7px;border:1px sol
     <button id="mImp">⬆️ Import (Datei)</button>
     <input type="file" id="fImp" accept=".json" hidden>
     <button id="mGroup">👥 Gruppe &amp; Freunde einladen</button>
+    <button id="mShare">📲 Aus Google Maps teilen (Anleitung)</button>
     <button id="mClose">Schließen</button>
   </div></dialog>
+
+<!-- Anleitung: Orte aus Google Maps per Kurzbefehl teilen (Phase 4) -->
+<dialog id="dShare"><b>📲 Orte aus Google Maps teilen</b>
+  <div style="font-size:14px">
+  <p><b>So geht's jeden Tag:</b> In Google Maps einen Ort öffnen → <b>Teilen</b> → <b>Zur Urlaubskarte</b>. Dann die Urlaubskarte öffnen und oben auf <b>📋</b> tippen (und auf die „Einfügen“-Blase). Fertig, der Ort steht im Formular.</p>
+  <div id="shLink"></div>
+  <p><b>Einmalig: Kurzbefehl anlegen</b> (iPhone, App „Kurzbefehle“)</p>
+  <ol style="padding-left:20px;margin:0">
+    <li>Unten rechts auf <b>＋</b> tippen, oben den Namen auf <b>Zur Urlaubskarte</b> ändern.</li>
+    <li>Diese 4 Aktionen über das Suchfeld hinzufügen, in dieser Reihenfolge:<br>
+      <b>URLs aus Eingabe abrufen</b><br><b>URL erweitern</b><br><b>In Zwischenablage kopieren</b><br><b>Benachrichtigung anzeigen</b> (Text: „Link kopiert – Urlaubskarte öffnen, 📋 tippen“)</li>
+    <li>Oben auf den Namen tippen → <b>Details</b> → <b>Im Share-Sheet anzeigen</b> einschalten.</li>
+    <li>Bei der ersten Aktion muss „Kurzbefehleingabe“ stehen. Beim ersten Benutzen fragt das iPhone, ob der Kurzbefehl auf goo.gl/google.com zugreifen darf: <b>Immer erlauben</b>.</li>
+  </ol>
+  <p class="mut">Ohne Kurzbefehl geht's auch: In Google Maps auf dem Computer den Link aus der Adresszeile kopieren und hier einfügen. Kurzlinks (maps.app.goo.gl) kann die App allein nicht öffnen.</p>
+  </div>
+  <button id="shClose" style="width:100%">Schließen</button>
+</dialog>
 
 <!-- Gruppen-Dialog: Inhalt wird je nach Zustand (in Gruppe / nicht in Gruppe) per JavaScript gefüllt -->
 <dialog id="dGroup"><b>👥 Gruppenreise</b>
@@ -409,13 +429,25 @@ document.addEventListener('click',e=>{
 });
 
 /* ---------- Bearbeiten ---------- */
+/* Liest einen Google-Maps-Link (oder "50.85, 4.35") aus.
+   Ergebnis: {lat,lng,name,addr}. Hat der Link keine Koordinaten, aber einen Namen/eine Adresse,
+   kommt {name,addr,q} ohne lat/lng zurück – dann sucht applyLink den Ort per Name. */
 function parseLink(s){
   s=(s||'').trim();let m,r={};
   if(m=s.match(/^(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)$/))return{lat:+m[1],lng:+m[2]};
-  try{const n=(s.match(/\/place\/([^\/@?]+)/)||[])[1];if(n){ // Google packt oft Name UND Adresse in den Link: "Name, Straße 1, Stadt" -> trennen
-    const parts=decodeURIComponent(n.replace(/\+/g,' ')).split(',').map(x=>x.trim());
-    r.name=parts[0]; r.addr=parts.slice(1).join(', ')}}catch(e){}
-  if(m=s.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/)||s.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/)||s.match(/[?&](?:q|ll|query|destination)=(-?\d+\.\d+)(?:,|%2C)(-?\d+\.\d+)/)){r.lat=+m[1];r.lng=+m[2];return r}
+  // Aus Google Maps geteilter Text ist oft "Name\nAdresse\nLink" -> nur den Link nehmen
+  const u=(s.match(/https?:\/\/\S+/)||[])[0]; if(u)s=u;
+  // Zustimmungsseite (consent.google.com/…?continue=<echter Link>) -> echten Link herausholen
+  for(let i=0;i<3&&(m=s.match(/[?&]continue=([^&#]+)/));i++){try{s=decodeURIComponent(m[1])}catch(e){break}}
+  const dec=x=>{try{return decodeURIComponent(x.replace(/\+/g,' '))}catch(e){return x}};
+  const split=t=>{const parts=t.split(',').map(x=>x.trim()).filter(Boolean);return{name:parts[0],addr:parts.slice(1).join(', ')}};
+  // Google packt oft Name UND Adresse in den Link: "Name, Straße 1, Stadt" -> trennen
+  const n=(s.match(/\/place\/([^\/@?#]+)/)||[])[1]; if(n)Object.assign(r,split(dec(n)));
+  if(m=s.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/)||s.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/)||s.match(/[?&](?:q|ll|query|destination|center)=(-?\d+\.\d+)(?:,|%2C)\s*(?:\+|%20)?(-?\d+\.\d+)/i)){r.lat=+m[1];r.lng=+m[2];return r}
+  // Kein Koordinatenpaar: Steht wenigstens Name/Adresse drin (…/maps?q=Name,+Adresse)? Dann später suchen.
+  const q=(s.match(/[?&](?:q|query|destination)=([^&#]+)/)||[])[1];
+  if(q&&/google\.|goo\.gl/.test(s)){const t=dec(q);if(!r.name)Object.assign(r,split(t));r.q=t}
+  if(r.name&&/google\.|goo\.gl/.test(s)){r.q=r.q||[r.name,r.addr].filter(Boolean).join(', ');return r}
   return null;
 }
 function fillSubSel(cat,val){
@@ -550,8 +582,12 @@ $('fRes').onclick=e=>{ const b=e.target.closest('button[data-f]'); if(b)takePlac
    OpenStreetMap gesucht (max. 250 m entfernt), um Kategorie und Öffnungszeiten zu ergänzen. */
 async function applyLink(quiet){
   const r=parseLink($('fLink').value);
-  if(!r){ if(!quiet)toast(/goo\.gl/.test($('fLink').value)?'Kurzlinks (goo.gl) gehen nicht. Link im Browser öffnen und die lange Adresse kopieren.':'Keine Koordinaten gefunden'); return }
+  if(!r){
+    if(/goo\.gl/.test($('fLink').value))$('fRes').innerHTML='<span class="err">Das ist ein Kurzlink. Die App kann ihn nicht selbst öffnen.</span><br><span class="mut">Teile den Ort in Google Maps über den Kurzbefehl „Zur Urlaubskarte“, dann klappt es (Anleitung: Menü ⋯ → 📲 Aus Google Maps teilen).</span>';
+    else if(!quiet)toast('Keine Koordinaten gefunden');
+    return }
   const ed=editing;
+  if(r.lat==null) return findByName(r,ed);
   ed.lat=r.lat;ed.lng=r.lng;if(r.addr)ed.addr=r.addr;setPos();
   if(r.name&&!$('fName').value.trim())$('fName').value=r.name;
   const name=$('fName').value.trim();
@@ -568,7 +604,41 @@ async function applyLink(quiet){
   // Position bleibt die aus dem Google-Link, nur Details von OpenStreetMap ergänzen
   await takePlace({name,addr:ed.addr||photonAddr(hit.p),lat:r.lat,lng:r.lng,cat:catFromOsm(hit.p.osm_key,hit.p.osm_value),osm:hit.p.osm_type+hit.p.osm_id});
 }
+/* Link ohne Koordinaten (kommt bei manchen geteilten Google-Links vor): Ort über Name + Adresse suchen.
+   Erst "Name, Adresse" probieren (Treffer muss ähnlich heißen), dann nur die Adresse.
+   Klappt beides nicht, erscheinen die normalen Vorschläge zum Auswählen. */
+async function findByName(r,ed){
+  if(r.name&&!$('fName').value.trim())$('fName').value=r.name;
+  if(r.addr)ed.addr=r.addr;
+  const name=$('fName').value.trim();
+  $('fRes').innerHTML='<span class="mut">Link hat keine Koordinaten · suche den Ort über Name und Adresse …</span>';
+  const lc=x=>(x||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'');
+  const c=map.getCenter(); let hit=null, viaAddr=false;
+  try{
+    const f=(await photon(r.q||name,c.lat,c.lng,5)).find(f=>f.properties.name&&(lc(f.properties.name).includes(lc(name).slice(0,6))||lc(name).includes(lc(f.properties.name).slice(0,6))));
+    if(f)hit=f;
+    else if(r.addr){const a=(await photon(r.addr,c.lat,c.lng,1))[0]; if(a){hit=a;viaAddr=true}}
+  }catch(e){}
+  if(editing!==ed)return;
+  if(!hit){suggest(true);return}
+  const p=hit.properties,[lng,lat]=hit.geometry.coordinates;
+  await takePlace({name:name||p.name,addr:ed.addr||photonAddr(p),lat,lng,
+    cat:viaAddr?null:catFromOsm(p.osm_key,p.osm_value),osm:viaAddr?null:p.osm_type+p.osm_id});
+  if(editing===ed)$('fRes').insertAdjacentHTML('beforeend','<br><span class="mut">Position per Suche ermittelt'+(viaAddr?' (über die Adresse)':'')+'. Bitte kurz auf der Karte prüfen.</span>');
+}
 $('bParse').onclick=()=>applyLink(false);
+/* 📋-Knopf: Link aus der Zwischenablage holen (der Kurzbefehl legt ihn dort ab).
+   iPhone zeigt dabei kurz eine „Einfügen“-Blase, die man antippen muss. */
+async function pasteLink(){
+  if(!$('dEdit').open)openEdit({});
+  let t='';
+  try{ t=(await navigator.clipboard.readText()||'').trim() }catch(e){}
+  if(!t){ $('fLink').focus(); toast('Ins Linkfeld tippen und „Einfügen“ wählen'); return }
+  if(!/https?:\/\/|^-?\d+(\.\d+)?\s*[,;\s]\s*-?\d+(\.\d+)?$/.test(t)){ toast('In der Zwischenablage ist kein Link'); return }
+  $('fLink').value=t; applyLink(false);
+}
+$('bClip').onclick=pasteLink;
+$('bClip2').onclick=pasteLink;
 /* Link eingefügt -> sofort auslesen, ohne extra Knopf */
 $('fLink').onpaste=()=>setTimeout(()=>applyLink(true),0);
 $('bPick').onclick=()=>{grab();$('dEdit').close();pickMode=true;toast('Tippe auf die Karte, um die Position zu setzen')};
@@ -618,6 +688,13 @@ $('fImp').onchange=async e=>{
     (d.places||[]).forEach(savePlace);toast((d.places||[]).length+' Einträge importiert');$('dMenu').close();
   }catch(err){toast('Datei nicht lesbar')}
 };
+/* Wenn der fertige Kurzbefehl per iCloud-Link geteilt ist: Link hier zwischen die '' eintragen,
+   dann erscheint in der Anleitung ein Knopf zum direkten Laden. */
+const SHORTCUT_URL='';
+$('mShare').onclick=()=>{ $('dMenu').close();
+  $('shLink').innerHTML=SHORTCUT_URL?`<p><a href="${SHORTCUT_URL}" target="_blank"><button class="pri" style="width:100%">⬇️ Kurzbefehl „Zur Urlaubskarte“ laden</button></a><br><span class="mut">Dann brauchst du die Schritte unten nicht.</span></p>`:'';
+  $('dShare').showModal() };
+$('shClose').onclick=()=>$('dShare').close();
 $('mGroup').onclick=()=>{$('dMenu').close();openGroup()};
 
 /* ---------- Reiseziel ---------- */

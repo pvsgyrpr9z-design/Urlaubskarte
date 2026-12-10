@@ -8,7 +8,7 @@
    - Firebase-Datenverkehr selbst lässt er in Ruhe, den Offline-Speicher dafür macht Firebase selbst.
    - Kartenkacheln: was man schon angesehen hat, bleibt offline sichtbar (max. ~1500 Kacheln).
    Bei größeren Änderungen an dieser Datei die Versionsnummer erhöhen. */
-const V = 'v3';
+const V = 'v4';
 const APP = 'app-' + V, LIB = 'lib-' + V, TILES = 'tiles-' + V, MAX_TILES = 1500;
 const SHELL = ['./', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'apple-touch-icon.png', 'qrcode.js'];
 
