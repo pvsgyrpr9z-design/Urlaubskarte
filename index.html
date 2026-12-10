@@ -31,6 +31,11 @@ main{flex:1;display:flex;flex-direction:column;min-height:0}
 #panel{flex:1 1 50%;min-height:0;overflow:auto;padding:8px 10px;padding-bottom:max(12px,env(safe-area-inset-bottom))}
 @media(min-width:800px){main{flex-direction:row}#map{flex:1}#panel{flex:0 0 400px;border-left:1px solid var(--line)}}
 .chips{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:6px}
+/* Unterkategorien: eine Zeile zum Seitwärts-Wischen statt vieler Zeilen */
+#subChips{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+#subChips::-webkit-scrollbar{display:none}
+#subChips .chip{flex:0 0 auto;white-space:nowrap}
+#subChips:empty{display:none}
 .chip{border-radius:99px;padding:3px 10px;font-size:13px;border:2px solid var(--c,var(--line));background:var(--bg)}
 .chip.on{background:var(--c,var(--acc));color:#fff}
 .bar{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:8px;font-size:13px;color:var(--mut)}
@@ -332,7 +337,8 @@ function visible(){
 function render(){
   // Filter-Chips
   $('catChips').innerHTML=Object.entries(CATS).map(([k,v])=>`<button class="chip ${fCats.has(k)?'on':''}" style="--c:${v.c}" data-cat="${k}">${v.e} ${v.n}</button>`).join('');
-  const sc=[...fCats]; const sl=subs.filter(s=>!sc.length||sc.includes(s.cat));
+  // Unterkategorien nur zeigen, wenn oben eine Kategorie angetippt ist, und nur die passenden
+  const sc=[...fCats]; const sl=sc.length?subs.filter(s=>sc.includes(s.cat)):[];
   $('subChips').innerHTML=sl.map(s=>`<button class="chip ${fSub===s.id?'on':''}" style="--c:${CATS[s.cat].c}" data-sub="${s.id}">${esc(s.e)} ${esc(s.n)}</button>`).join('');
   const vis=visible().sort((a,b)=>(b.goal?1:0)-(a.goal?1:0)||a.name.localeCompare(b.name));
   // Info-Leiste
@@ -361,6 +367,7 @@ function render(){
         ${p.comment?`<div class="cm">${esc(p.comment)}</div>`:''}</summary>
       <div class="body">
         ${p.img?`<img src="${p.img}" alt="">`:''}
+        ${p.addr?`<div>📫 ${esc(p.addr)}</div>`:''}
         ${p.hours?`<div>🕒 ${esc(p.hours).replace(/\n/g,'<br>')}</div>`:''}
         ${p.comment?`<div style="margin-top:4px;white-space:pre-wrap">${esc(p.comment)}</div>`:''}
         <div class="acts">
@@ -396,7 +403,9 @@ document.addEventListener('click',e=>{
 function parseLink(s){
   s=(s||'').trim();let m,r={};
   if(m=s.match(/^(-?\d+(?:\.\d+)?)\s*[,;\s]\s*(-?\d+(?:\.\d+)?)$/))return{lat:+m[1],lng:+m[2]};
-  try{const n=(s.match(/\/place\/([^\/@?]+)/)||[])[1];if(n)r.name=decodeURIComponent(n.replace(/\+/g,' '))}catch(e){}
+  try{const n=(s.match(/\/place\/([^\/@?]+)/)||[])[1];if(n){ // Google packt oft Name UND Adresse in den Link: "Name, Straße 1, Stadt" -> trennen
+    const parts=decodeURIComponent(n.replace(/\+/g,' ')).split(',').map(x=>x.trim());
+    r.name=parts[0]; r.addr=parts.slice(1).join(', ')}}catch(e){}
   if(m=s.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/)||s.match(/@(-?\d+\.\d+),(-?\d+\.\d+)/)||s.match(/[?&](?:q|ll|query|destination)=(-?\d+\.\d+)(?:,|%2C)(-?\d+\.\d+)/)){r.lat=+m[1];r.lng=+m[2];return r}
   return null;
 }
@@ -422,7 +431,7 @@ $('fCat').onchange=()=>fillSubSel($('fCat').value,'');
 $('bParse').onclick=()=>{
   const r=parseLink($('fLink').value);
   if(!r){toast('Keine Koordinaten gefunden. Bei Kurzlinks (goo.gl) den Link im Browser öffnen und die lange Adresse kopieren.');return}
-  editing.lat=r.lat;editing.lng=r.lng;if(r.name&&!$('fName').value)$('fName').value=r.name;setPos();toast('Position übernommen');
+  editing.lat=r.lat;editing.lng=r.lng;if(r.name&&!$('fName').value)$('fName').value=r.name;if(r.addr)editing.addr=r.addr;setPos();toast('Position übernommen');
 };
 /* Ortssuche über OpenStreetMap (Nominatim). Erst nur im Umkreis des Kartenausschnitts suchen,
    wenn dort nichts ist, überall. Bis zu 5 Treffer zur Auswahl anzeigen. */
@@ -441,6 +450,7 @@ $('bSearch').onclick=async()=>{
 $('fRes').onclick=e=>{
   const b=e.target.closest('button[data-f]'); if(!b)return; const r=fFound[+b.dataset.f];
   editing.lat=+r.lat;editing.lng=+r.lon;setPos();
+  editing.addr=r.display_name.split(',').slice(1,4).map(x=>x.trim()).join(', '); // Adresse ohne den Namen davor
   $('fRes').innerHTML='<span style="color:#2e9d4f">✓ Position übernommen: '+esc(r.display_name.split(',').slice(0,2).join(','))+'</span>';
 };
 $('bPick').onclick=()=>{grab();$('dEdit').close();pickMode=true;toast('Tippe auf die Karte, um die Position zu setzen')};
@@ -460,7 +470,7 @@ $('bSave').onclick=()=>{
   if(!editing.name.trim()){toast('Bitte einen Namen eingeben');return}
   if(editing.lat==null){toast('Bitte eine Position setzen');return}
   savePlace({id:editing.id||uid(),name:editing.name.trim(),lat:editing.lat,lng:editing.lng,cat:editing.cat,sub:editing.sub||'',
-    comment:editing.comment,hours:editing.hours,link:editing.link||'',img:editing.img||'',goal:!!editing.goal});
+    comment:editing.comment,hours:editing.hours,link:editing.link||'',addr:editing.addr||'',img:editing.img||'',goal:!!editing.goal});
   $('dEdit').close();select(editing.id||places[places.length-1].id);
 };
 $('bCancel').onclick=()=>$('dEdit').close();
